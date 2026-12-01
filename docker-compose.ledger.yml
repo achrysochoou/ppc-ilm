@@ -1,0 +1,54 @@
+# Requires a running Fabric test network and DIDcc on didchannel.
+# This overlay never runs the upstream destructive network setup script.
+services:
+  dl-backend:
+    ports:
+      - "127.0.0.1:${DL_HTTP_PORT:-3000}:3000"
+    build:
+      context: ${DL_REPO_PATH:-./.external/recitals-distributed-ledger}
+      dockerfile: backend/Dockerfile
+    command: ["node", "server.js"]
+    restart: unless-stopped
+    environment:
+      CRYPTO_PATH: /run/fabric/org1.example.com
+      PEER_ENDPOINT: peer0.org1.example.com:7051
+      PEER_HOST_ALIAS: peer0.org1.example.com
+    volumes:
+      - ${DL_FABRIC_ORG_PATH:?Set DL_FABRIC_ORG_PATH to the generated org1.example.com directory}:/run/fabric/org1.example.com:ro
+    networks:
+      - default
+      - fabric
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/did/getDIDDoc/').then(r=>process.exit(r.status===400?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+  ledger-worker:
+    build: .
+    command: ["node", "ilm/ledger-worker.js"]
+    restart: unless-stopped
+    stop_grace_period: 260s
+    depends_on:
+      dl-backend:
+        condition: service_healthy
+    environment:
+      ILM_DB: /app/runtime/ilm.sqlite
+      DL_BASE_URL: http://dl-backend:3000
+      DL_SIGNING_KEY_FILE: /run/ilm-ledger/signing-key.pem
+    volumes:
+      - ilm_data:/app/runtime
+      - ${DL_SIGNING_KEY_FILE:-./runtime/ledger-signing-key.pem}:/run/ilm-ledger/signing-key.pem:ro
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+networks:
+  fabric:
+    external: true
+    name: ${DL_FABRIC_NETWORK:-fabric_test}

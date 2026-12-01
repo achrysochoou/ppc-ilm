@@ -39,12 +39,12 @@ export function createServer({ store = new Store(process.env.ILM_DB), authentica
       return send(401, { error: 'Unauthorized' });
     }
     try {
-      const match = url.pathname.match(/^\/api\/v1\/identity-lifecycle\/batches\/([^/]+)(\/audit)?$/);
+      const match = url.pathname.match(/^\/api\/v1\/identity-lifecycle\/batches\/([^/]+)(\/audit|\/ledger)?$/);
       if (match) route = '/api/v1/identity-lifecycle/batches/:batch_id' + (match[2] ? '/audit' : '');
       if (req.method === 'GET' && match) {
         if (!principal.roles.has(match[2] ? 'ilm-audit-read' : 'ilm-read')) return send(403, { error: 'Forbidden' });
         const id = decodeURIComponent(match[1]), batch = store.get(id);
-        return send(batch ? 200 : 404, batch ? (match[2] ? store.audit(id) : batch) : { error: 'Batch not found' });
+        return send(batch ? 200 : 404, batch ? (match[2] === '/ledger' ? store.ledgerStatus(id) : match[2] ? store.audit(id) : batch) : { error: 'Batch not found' });
       }
       if (req.method !== 'POST' || url.pathname !== '/api/v1/identity-lifecycle/cases/batch') return send(404, { error: 'Not found' });
       if (!principal.roles.has('ilm-submit')) return send(403, { error: 'Forbidden' });

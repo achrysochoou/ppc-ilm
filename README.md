@@ -10,6 +10,8 @@ Requires Node.js 24 or later. No npm packages need installing.
 node scripts/setup-env.js
 npm test
 docker compose --env-file .env.local up -d --wait db keycloak
+npm run ledger:setup
+# Configure DL_BASE_URL in .env.local to the running ledger backend first.
 npm run pilot
 npm start
 ```
@@ -20,16 +22,36 @@ obtains a service-account access token from Keycloak first. Start Keycloak and
 PostgreSQL before running it. It does not send case traffic to the deployed ILM
 container; its temporary API validates the token against the same realm's keys.
 `npm test` uses isolated signing-key/token-server fixtures and needs no Docker.
-Request/response summaries appear in the terminal, including on repeat runs when
-the batch result is cached. One batch containing 12 cases produces one HTTP
-request/response pair; the simulation still runs locally without HTTP target calls.
+Request/response summaries appear in the terminal. One batch containing 12 cases
+produces one ILM HTTP request/response pair plus the per-case DL calls. The target
+execution simulation still runs locally without provisioning API calls.
 
-The pilot creates three ignored local artifacts:
+The default pilot also sends every case result to the configured DL. Set
+`DL_BASE_URL` to the reachable backend (for the optional local overlay,
+`http://127.0.0.1:3000`) and generate the signing key with `npm run ledger:setup`.
+It attempts all 12 cases, verifies each read-back, and exits nonzero if any case
+was not stored. It never silently substitutes a mock DL. For an explicit
+Keycloak-authenticated run without ledger delivery, use `npm run pilot:local`.
+
+Each invocation has a fresh batch ID, so repeated executions produce distinct
+result records. Retries for an existing execution reuse its stored document and
+DID. One ILM batch request produces 12 per-case DL create operations (plus read
+checks), including denied, invalid and human-review outcomes. Logs include the
+outgoing DL request/response metadata correlated by ledger event ID.
+
+The pilot creates four ignored local artifacts:
 
 - `runtime/scenario1-results.json`: synthetic historical-evidence replay and decision/state comparisons for all 12 cases. Expected answers are used only by the evaluation harness after processing.
 - `runtime/scenario1-simulation.json`: action execution against in-memory target doubles, including injected partial failure and compensation. These model accounts, access, sessions and grant expiry; they are not real services.
 - `runtime/scenario1-http.jsonl`: structured HTTP request/response summaries,
   replaced on every pilot run. Full payloads and credentials are excluded.
+- `runtime/scenario1-ledger-results.json`: one delivery outcome and receipt per
+  case, plus the run's batch ID. Local-only runs overwrite this file with explicit
+  `skipped` outcomes. Failed deliveries remain queued in `runtime/pilot.sqlite`;
+  use that database with `npm run ledger:worker` to retry them.
+
+Local-only runs are still audited and queued locally. Explicitly pointing a retry
+worker at `runtime/pilot.sqlite` can deliver those records later.
 
 The supplied data directory is not modified. Runtime output and secrets are ignored by Git.
 
@@ -178,6 +200,121 @@ Existing initialized volumes retain their passwords: changing environment values
 | phpLDAPadmin | https://localhost:6443 |
 
 Keycloak remains in development mode. Syncope retains its image's bootstrap admin defaults until changed; ZooKeeper discovery has no configured authentication. Use this stack as an isolated local pilot. Syncope WA and SRA are not deployed.
+
+## Distributed ledger integration
+
+The RECITALS ledger repository at commit
+`0a0c5cc97b5b712cc448aff73db7fc3304a54b95` exposes DID storage, not a general
+audit-log contract. ILM uses its actual `POST /did/createDIDDataStruct` and
+`GET /did/getDID/:did` interfaces to anchor audit commitments. This is a pilot
+compatibility extension in DID metadata; agree this representation with the DL
+team before using it as a long-term audit contract.
+
+Each new lifecycle audit entry creates an outbox entry in the same SQLite
+transaction. The ledger receives a stable random event ID, processing mode,
+record timestamp, case-result summary and salted SHA-256 hash. Names, person IDs, batch IDs,
+entitlements, evaluation labels and full request/response bodies stay off-ledger.
+`plan` and `replay` remain explicitly labeled; anchoring a replay does not prove
+real provisioning. Historical audit entries are backfilled when the worker starts.
+
+Every new record now includes a result summary inside the signed
+`Metadata.ILMAudit` object, with schema `ilm-case-result/v1`:
+
+```json
+{
+  "case_id": "S1-JOINER-001",
+  "decision": "approve_and_provision",
+  "final_state": "completed",
+  "severity": "informational",
+  "mode": "replay",
+  "automatic_execution": false
+}
+```
+
+The summary is stored on the DL, not just its hash. The full audit hash still
+links to the private detailed record. Only synthetic/pseudonymous case IDs should
+be used. Expected answers, identity attributes and raw input payloads are excluded.
+Existing signed hash-only anchors remain unchanged; new pilot executions receive
+new result-bearing records rather than overwriting ledger history.
+
+A separate worker signs commitments with a persistent secp256k1 private key. It
+persists the signed DID document before sending, retries with backoff, reclaims
+expired delivery leases and reuses the same DID after a lost response or restart.
+Delivery is `anchored` only after a matching, signature-verified read-back.
+Conflicting records or local audit hash mismatches become `blocked`, requiring
+investigation; they are never overwritten automatically.
+
+`GET /api/v1/identity-lifecycle/batches/{batch_id}/ledger` requires
+`ilm-audit-read` and returns delivery state, attempts, safe error codes, audit ID,
+commitment, verification nonce and receipt. Authorized reviewers can correlate
+the audit ID with `/audit` and recompute
+`SHA256(canonical({nonce, audit}))`. Canonicalization recursively sorts object
+keys and preserves array order. Keep the nonce with the private ILM audit data.
+
+The receipt is a DID read-back receipt, **not** a Fabric transaction ID or block
+confirmation proof; upstream does not expose those. Its DID signature covers only
+action/time. ILM therefore adds `Metadata.ILMAuditSignature` covering the entire
+commitment and DID. Upstream DID routes currently have no bearer-token middleware
+and include update/delete operations with incomplete authorization checks. Keep
+the backend private; ILM does not send its Keycloak token to unprotected DID routes.
+This integration does not make those upstream authorization gaps disappear.
+
+### Same-VM deployment
+
+1. Check out the DL repository locally at the inspected commit:
+
+   ```powershell
+   git clone https://github.com/RECITALS-project/RECITALS-distributed-ledger.git .external/recitals-distributed-ledger
+   git -C .external/recitals-distributed-ledger checkout 0a0c5cc97b5b712cc448aff73db7fc3304a54b95
+   npm run ledger:setup
+   ```
+
+2. Obtain the running Fabric network and generated credentials from the DL team,
+   or provision an isolated network following their repository instructions on a
+   supported Linux host. `DIDcc` must be deployed on `didchannel`; the upstream
+   backend also expects `vcchannel`. Do not run their `scripts/setup.sh` on a
+   shared existing Fabric deployment without checking its reset behavior: it calls
+   `network.sh down`. ILM's overlay never runs that script.
+
+3. Set `DL_FABRIC_ORG_PATH` in `.env.local` to the generated
+   `organizations/peerOrganizations/org1.example.com` directory. Set
+   `DL_FABRIC_NETWORK` if its name differs from `fabric_test`. Optional
+   `DL_REPO_PATH` selects another checkout. The default private key is
+   `runtime/ledger-signing-key.pem`; preserve it and ensure the worker's container
+   user can read the bind-mounted file.
+
+4. Start the optional services on the same VM:
+
+   ```powershell
+   docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.ledger.yml up -d --build --wait ilm dl-backend ledger-worker
+   npm run check:ledger
+   ```
+
+The backend joins both the ILM Compose network and the existing Fabric network.
+The worker calls `http://dl-backend:3000`. The backend exposes a loopback-only host
+port (default 3000, configurable with `DL_HTTP_PORT`) so the host-run pilot can
+reach it; `DL_BASE_URL` must match that host port. The worker exposes no host port.
+Separate Compose projects must share a Docker network for service names to
+resolve. `localhost` inside a container refers to that container.
+
+`npm run check:ledger` submits **one new synthetic plan** to the deployed ILM and
+waits up to 120 seconds for its audit commitment to be anchored and read back.
+This writes a persistent test commitment to the ledger but executes no identity
+changes. `npm run pilot` uses a separate local database and delivers its 12 case
+results itself through the same ILM worker/client implementation. Its failures
+will not be retried by the Compose worker, which uses the deployed API database.
+For a host-run retry worker, configure `ILM_DB=runtime/pilot.sqlite`,
+`DL_BASE_URL` and `DL_SIGNING_KEY_FILE`, then run `npm run ledger:worker`.
+
+`npm test` includes HTTP-contract tests with signature checks, lost-response
+recovery, restart recovery, leases, local tampering, privacy and atomic enqueueing.
+Those tests use a ledger fixture and do not claim Fabric consensus verification.
+With the DL checkout present, `npm run check:ledger:contract` also runs the actual
+upstream DID create/read transactions against an in-memory Fabric state interface,
+substituting only imports, decorators and the contract base class. This verifies
+signature and metadata compatibility, not a deployed peer or consensus network.
+The base Compose stack works without a ledger network; commitments remain pending
+until a worker is enabled. Outbox and audit retention are not automatically pruned.
 
 ## Remaining live integrations
 

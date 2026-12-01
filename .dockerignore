@@ -4,3 +4,4 @@
 data
 runtime
 node_modules
+.external

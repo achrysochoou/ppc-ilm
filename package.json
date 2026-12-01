@@ -5,8 +5,13 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "start": "node --env-file-if-exists=.env.local ilm/server.js",
-    "test": "node --test",
+    "test": "node --test \"test/*.test.js\"",
     "check:auth": "node --env-file-if-exists=.env.local scripts/check-auth.js",
-    "pilot": "node --env-file-if-exists=.env.local scripts/run-pilot.js"
+    "ledger:setup": "node --env-file-if-exists=.env.local scripts/setup-ledger.js",
+    "ledger:worker": "node --env-file-if-exists=.env.local ilm/ledger-worker.js",
+    "check:ledger": "node --env-file-if-exists=.env.local scripts/check-ledger.js",
+    "check:ledger:contract": "node --env-file-if-exists=.env.local scripts/check-ledger-contract.js",
+    "pilot": "node --env-file-if-exists=.env.local scripts/run-pilot.js",
+    "pilot:local": "node --env-file-if-exists=.env.local scripts/run-pilot.js --without-ledger"
   }
 }

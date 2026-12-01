@@ -2,4 +2,5 @@
 .env.local
 runtime/
 node_modules/
+.external/
 *.log

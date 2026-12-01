@@ -37,7 +37,8 @@ test('API enforces independent submit, read and audit roles and keeps health pub
   const endpoints = [
     ['POST', '/api/v1/identity-lifecycle/cases/batch', 'ilm-submit', 400],
     ['GET', '/api/v1/identity-lifecycle/batches/missing', 'ilm-read', 404],
-    ['GET', '/api/v1/identity-lifecycle/batches/missing/audit', 'ilm-audit-read', 404]
+    ['GET', '/api/v1/identity-lifecycle/batches/missing/audit', 'ilm-audit-read', 404],
+    ['GET', '/api/v1/identity-lifecycle/batches/missing/ledger', 'ilm-audit-read', 404]
   ];
   try {
     assert.equal((await fetch(base + '/health/ready')).status, 200);
