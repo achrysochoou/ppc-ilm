@@ -2,6 +2,12 @@ import { createPublicKey, verify } from 'node:crypto';
 
 export class AuthenticationError extends Error {}
 export class IdentityProviderError extends Error {}
+export class TokenRequestError extends Error {
+  constructor(code, detail, status) {
+    super('Could not obtain a Keycloak service token: ' + detail);
+    this.name = 'TokenRequestError'; this.code = code; this.status = status;
+  }
+}
 
 async function boundedJson(response) {
   const chunks = []; let bytes = 0;
@@ -62,17 +68,35 @@ export function createKeycloakAuth({ issuer = process.env.KEYCLOAK_ISSUER, audie
   };
 }
 
-export async function getServiceToken({ issuer = process.env.KEYCLOAK_ISSUER, clientId = process.env.ILM_PILOT_CLIENT_ID || 'ilm-pilot', clientSecret = process.env.ILM_PILOT_CLIENT_SECRET } = {}) {
+export async function getServiceToken({ issuer = process.env.KEYCLOAK_ISSUER, clientId = process.env.ILM_PILOT_CLIENT_ID || 'ilm-pilot', clientSecret = process.env.ILM_PILOT_CLIENT_SECRET, fetcher = fetch } = {}) {
   if (!issuer || !clientSecret) throw new Error('Configure KEYCLOAK_ISSUER and ILM_PILOT_CLIENT_SECRET; start Keycloak before running the pilot');
   try {
-    const response = await fetch(`${issuer}/protocol/openid-connect/token`, {
+    const url = new URL(issuer);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || issuer.endsWith('/')) throw new Error();
+  } catch { throw new TokenRequestError('KEYCLOAK_CONFIG', 'KEYCLOAK_ISSUER must be an HTTP(S) realm URL without credentials, query parameters or a trailing slash.'); }
+  try {
+    const response = await fetcher(`${issuer}/protocol/openid-connect/token`, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId, client_secret: clientSecret })
     });
-    if (!response.ok) throw new Error();
-    const body = await boundedJson(response);
-    if (typeof body.access_token !== 'string' || body.token_type?.toLowerCase() !== 'bearer') throw new Error();
+    let body;
+    try { body = await boundedJson(response); } catch {}
+    if (!response.ok) {
+      const allowed = new Set(['invalid_client', 'unauthorized_client', 'invalid_grant', 'invalid_request', 'invalid_scope', 'server_error', 'temporarily_unavailable']);
+      const oauth = allowed.has(body?.error) ? body.error : undefined;
+      const hint = response.status === 404 ? 'Check the published Keycloak port and that realm ppc-pilot was imported.' :
+        oauth === 'invalid_client' || response.status === 401 ? 'Check ILM_PILOT_CLIENT_ID and that ILM_PILOT_CLIENT_SECRET matches the existing Keycloak client. Re-running setup-env does not update an already imported realm.' :
+        oauth === 'unauthorized_client' ? 'Enable client authentication and service accounts for ilm-pilot (client_credentials).' :
+        'Check Keycloak readiness, the realm configuration and any proxy or HTTPS requirements.';
+      throw new TokenRequestError(oauth || 'KEYCLOAK_HTTP_ERROR', `HTTP ${response.status}${oauth ? ' (' + oauth + ')' : ''}. ${hint}`, response.status);
+    }
+    if (!body || typeof body.access_token !== 'string' || body.token_type?.toLowerCase() !== 'bearer') throw new TokenRequestError('KEYCLOAK_INVALID_RESPONSE', 'HTTP 200 without a valid bearer access token. Check that the URL points to Keycloak, not another application.', 200);
     return body.access_token;
-  } catch { throw new Error('Could not obtain a Keycloak service token; verify Keycloak readiness, realm import and service-account credentials'); }
+  } catch (error) {
+    if (error instanceof TokenRequestError) throw error;
+    const safeCodes = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'UND_ERR_CONNECT_TIMEOUT', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE']);
+    const code = error.name === 'TimeoutError' ? 'ETIMEDOUT' : safeCodes.has(error.cause?.code) ? error.cause.code : 'KEYCLOAK_NETWORK_ERROR';
+    throw new TokenRequestError(code, `${code}. Check KEYCLOAK_ISSUER, DNS/TLS and the published Keycloak port. Host-run npm commands must use the host URL, not Docker's keycloak service name.`);
+  }
 }

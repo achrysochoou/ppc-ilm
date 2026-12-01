@@ -85,6 +85,20 @@ real service-account token issuance, the three mapped roles, and the deployed
 API's authentication behavior. It makes no case or identity changes. Set
 `ILM_BASE_URL` if testing an ILM address other than `http://127.0.0.1:8000`.
 
+For token errors before the pilot starts, run `npm run check:keycloak`. It checks
+only Keycloak, prints effective non-secret settings, and distinguishes connection
+failures, a missing realm (404), rejected client credentials (401/invalid_client),
+disabled service accounts and unexpected responses. It never prints tokens,
+client secrets or unfiltered provider error descriptions.
+
+Host-run commands need the published host port in `KEYCLOAK_ISSUER`, matching
+`KEYCLOAK_PUBLIC_URL` and `KEYCLOAK_HTTP_PORT`. Use the Docker service name only
+from another container. An existing `ppc-pilot` realm is not reimported when you
+restart Keycloak or generate a new `.env.local`: compare the `ilm-pilot` client's
+secret under its Credentials tab with `ILM_PILOT_CLIENT_SECRET`, and confirm
+Service accounts roles is enabled. Do not delete database volumes to fix a secret
+mismatch. The repository requires Node.js 24 or later.
+
 ```powershell
 $pilot = Get-Content -Raw data/RECITALS_PPC_PoC_Package/recitals_scenario1_compact_normalized_dataset.json
 $config = @{}

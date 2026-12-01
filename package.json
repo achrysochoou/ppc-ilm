@@ -7,6 +7,7 @@
     "start": "node --env-file-if-exists=.env.local ilm/server.js",
     "test": "node --test \"test/*.test.js\"",
     "check:auth": "node --env-file-if-exists=.env.local scripts/check-auth.js",
+    "check:keycloak": "node --env-file-if-exists=.env.local scripts/check-keycloak.js",
     "ledger:setup": "node --env-file-if-exists=.env.local scripts/setup-ledger.js",
     "ledger:worker": "node --env-file-if-exists=.env.local ilm/ledger-worker.js",
     "check:ledger": "node --env-file-if-exists=.env.local scripts/check-ledger.js",

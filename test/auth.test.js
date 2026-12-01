@@ -1,9 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createKeycloakAuth, getServiceToken, AuthenticationError, IdentityProviderError } from '../ilm/auth.js';
+import { createKeycloakAuth, getServiceToken, AuthenticationError, IdentityProviderError, TokenRequestError } from '../ilm/auth.js';
 import { createServer } from '../ilm/server.js';
 import { Store } from '../ilm/store.js';
 import { startIssuer } from '../test-support/oidc.js';
+
+test('service-token diagnostics distinguish HTTP/network failures without exposing provider bodies or secrets', async () => {
+  const issuer = 'http://127.0.0.1:8080/realms/ppc-pilot', clientSecret = 'never-expose-this-secret';
+  for (const [status, error, code, hint] of [[401, 'invalid_client', 'invalid_client', 'matches the existing'], [404, 'private-unrecognized-error', 'KEYCLOAK_HTTP_ERROR', 'realm ppc-pilot'], [400, 'unauthorized_client', 'unauthorized_client', 'service accounts'], [200, 'private-unrecognized-error', 'KEYCLOAK_INVALID_RESPONSE', 'valid bearer']]) {
+    const fetcher = async () => new Response(JSON.stringify({ error, error_description: clientSecret }), { status });
+    await assert.rejects(() => getServiceToken({ issuer, clientSecret, fetcher }), actual => actual instanceof TokenRequestError && actual.status === status && actual.code === code && actual.message.includes(hint) && !actual.message.includes(clientSecret) && !actual.message.includes('private-unrecognized-error'));
+  }
+  const fetcher = async () => { throw Object.assign(new Error(clientSecret), { cause: { code: 'ECONNREFUSED' } }); };
+  await assert.rejects(() => getServiceToken({ issuer, clientSecret, fetcher }), error => error.code === 'ECONNREFUSED' && !error.message.includes(clientSecret));
+  await assert.rejects(() => getServiceToken({ issuer: 'http://user:private-password@localhost:8080/realms/ppc-pilot', clientSecret }), error => error.code === 'KEYCLOAK_CONFIG' && !error.message.includes('private-password'));
+});
 
 test('signed token validation, expiry, issuer, audience, algorithm, tampering and key rotation', async () => {
   const provider = await startIssuer();
